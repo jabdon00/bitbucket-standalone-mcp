@@ -1,0 +1,29 @@
+{
+  "name": "bitbucket-standalone-mcp",
+  "version": "1.0.0",
+  "description": "MCP server for standalone (Server/Data Center) Bitbucket REST API 1.0",
+  "type": "module",
+  "bin": {
+    "bitbucket-standalone-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "inspect": "npx @modelcontextprotocol/inspector node dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    "zod": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.6.0"
+  }
+}
