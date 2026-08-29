@@ -1,4 +1,5 @@
 import type { AnyToolDefinition } from "./types.js";
+import { buildFinalCommentBody, SEVERITIES } from "../review-notes.js";
 
 const commentsBase = (p: unknown, s: unknown, id: unknown) =>
   `/projects/${p}/repos/${s}/pull-requests/${id}/comments`;
@@ -107,7 +108,42 @@ export const createPullRequestComment: AnyToolDefinition = {
       prId: { type: "number" },
       text: {
         type: "string",
-        description: "Comment body (supports inline markup)",
+        description:
+          "Comment body (supports inline markup). LEGACY: when no structured finding fields are supplied, this raw body is STRICTLY validated against the Review Note contract and REFUSED if it does not match (free-form finding text is never posted as-is).",
+      },
+      // Deterministic Review Note fields (preferred). When any of
+      // reviewRuleId/reviewSeverity/reviewSummary is supplied, the final body is
+      // rendered deterministically by the Review Note formatter from these
+      // structured fields, and `text` is ignored for the body.
+      reviewRuleId: {
+        type: "string",
+        description:
+          "Structured finding rule ID, e.g. 'AS-09'. Rendered as '#AS-09' by the formatter (never '[AS-09]').",
+      },
+      reviewSeverity: {
+        type: "string",
+        enum: SEVERITIES,
+        description:
+          "Structured finding severity: CRITICAL | WARNING | SUGGESTION. Only CRITICAL/WARNING are posted by the review policy.",
+      },
+      reviewSummary: {
+        type: "string",
+        description: "Structured one-line summary of the finding (<=15 words).",
+      },
+      reviewWhatIsWrong: {
+        type: "string",
+        description:
+          "Structured 'What is wrong' clause - the defect as the code currently is, with file:line evidence.",
+      },
+      reviewWhyItMatters: {
+        type: "string",
+        description:
+          "Structured 'Why it matters' clause - the user-visible consequence.",
+      },
+      reviewSuggestedChange: {
+        type: "string",
+        description:
+          "Structured 'Suggested change' clause - one concrete fix, or 'n/a'.",
       },
       // Anchor
       anchoredToFile: {
@@ -158,58 +194,27 @@ export const createPullRequestComment: AnyToolDefinition = {
     },
   },
   async run(client, input) {
-    const base: Record<string, unknown> = {
-      text: input.text ?? "",
-      severity: "NORMAL", // حتماً در ریشه
-    };
-
-    if (input.parentCommentId) {
-      base.parent = { id: input.parentCommentId };
-    } else if (input.anchoredToFile) {
-      // اگر line نیامده باشد، اصلاً anchor نساز → کامنت global نشود
-      if (input.line === undefined && input.anchorType !== "FILE") {
-        return [
-          {
-            type: "text",
-            text: JSON.stringify(
-              {
-                error:
-                  "line is required for inline comments. Pass the exact 1-based line number from the PR diff.",
-                message: "Comment NOT created",
-              },
-              null,
-              2,
-            ),
-          },
-        ];
-      }
-
-      const lineType =
-        input.lineType ?? (input.anchorType === "RANGE" ? "CONTEXT" : "ADDED");
-
-      const anchor: Record<string, unknown> = {
-        diffType: input.diffType ?? "EFFECTIVE",
-        path: input.anchoredToFile,
-        lineType,
-        fileType: input.fileType ?? "TO",
-        // severity اینجا نباشد
-      };
-
-      if (input.line !== undefined) {
-        anchor.line = input.line;
-      }
-
-      if (input.anchorType === "RANGE" && input.commentAnchor2 !== undefined) {
-        anchor.endLine = input.commentAnchor2;
-      }
-
-      if (input.anchorType === "FILE" && input.line === undefined) {
-        delete anchor.line;
-        delete anchor.lineType;
-      }
-
-      base.anchor = anchor;
+    // Deterministic body + payload construction. Nothing is posted unless the
+    // final comment body is a valid Review Note (either rendered from the
+    // structured finding fields, or an existing `text` that passes strict
+    // validation). A raw, free-form body is refused before any network call.
+    const built = buildCommentPayload(input);
+    if (!built.ok || built.payload === undefined) {
+      return [
+        {
+          type: "text",
+          text: JSON.stringify(
+            {
+              error: built.error ?? "could not build a valid comment payload",
+              message: "Comment NOT created",
+            },
+            null,
+            2,
+          ),
+        },
+      ];
     }
+    const base = built.payload;
 
     const r = await client.request<any>(
       "POST",
@@ -226,7 +231,7 @@ export const createPullRequestComment: AnyToolDefinition = {
           {
             message: "Comment created",
             id: r.id,
-            text: r.text,
+            text: base.text,
             anchoredTo: (() => {
               const a = r.anchor ?? r.anchoredTo;
               if (a)
@@ -257,6 +262,85 @@ export const createPullRequestComment: AnyToolDefinition = {
     ];
   },
 };
+
+export interface BuildResult {
+  ok: boolean
+  payload?: Record<string, unknown>
+  body?: string
+  error?: string
+}
+
+/**
+ * Deterministically construct the validated publication payload for a PR
+ * comment, WITHOUT making any network call (so it is unit-testable).
+ *
+ * The comment body is derived through `buildFinalCommentBody`:
+ *   - structured finding fields → rendered by the Review Note formatter
+ *     (deterministic; the model's raw `text` cannot affect the structure);
+ *   - raw `text` only → strictly validated; refused unless it conforms.
+ *
+ * Location semantics are preserved exactly from the previous behavior:
+ *   - `parentCommentId` set → reply mode (no new anchor);
+ *   - `anchoredToFile` + `line` → inline comment;
+ *   - `anchoredToFile` + `anchorType: "FILE"` → file-level comment (no line);
+ *   - inline anchor requires `line` (refused otherwise) so a finding with no
+ *     valid line is never silently downgraded to an unrelated global comment.
+ */
+export function buildCommentPayload(input: Record<string, unknown>): BuildResult {
+  const bodyResult = buildFinalCommentBody(input);
+  if (!bodyResult.ok || bodyResult.body === undefined) {
+    return {
+      ok: false,
+      error: bodyResult.error ?? "could not build a valid comment body",
+    };
+  }
+
+  const base: Record<string, unknown> = {
+    text: bodyResult.body,
+    severity: "NORMAL", // حتماً در ریشه
+  };
+
+  if (input.parentCommentId) {
+    base.parent = { id: input.parentCommentId };
+  } else if (input.anchoredToFile) {
+    // اگر line نیامده باشد، اصلاً anchor نساز → کامنت global نشود
+    if (input.line === undefined && input.anchorType !== "FILE") {
+      return {
+        ok: false,
+        error:
+          "line is required for inline comments. Pass the exact 1-based line number from the PR diff. A finding with no valid inline line must not be posted as an unrelated global comment.",
+      };
+    }
+
+    const lineType =
+      input.lineType ?? (input.anchorType === "RANGE" ? "CONTEXT" : "ADDED");
+
+    const anchor: Record<string, unknown> = {
+      diffType: input.diffType ?? "EFFECTIVE",
+      path: input.anchoredToFile,
+      lineType,
+      fileType: input.fileType ?? "TO",
+      // severity اینجا نباشد
+    };
+
+    if (input.line !== undefined) {
+      anchor.line = input.line;
+    }
+
+    if (input.anchorType === "RANGE" && input.commentAnchor2 !== undefined) {
+      anchor.endLine = input.commentAnchor2;
+    }
+
+    if (input.anchorType === "FILE" && input.line === undefined) {
+      delete anchor.line;
+      delete anchor.lineType;
+    }
+
+    base.anchor = anchor;
+  }
+
+  return { ok: true, payload: base, body: bodyResult.body };
+}
 
 export const updateComment: AnyToolDefinition = {
   name: "bb_update_comment",

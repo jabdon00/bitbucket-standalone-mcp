@@ -15,6 +15,7 @@
   },
   "scripts": {
     "build": "tsc",
+    "test": "tsc && node --test dist/review-notes.test.js",
     "start": "node dist/index.js",
     "inspect": "npx @modelcontextprotocol/inspector node dist/index.js"
   },
