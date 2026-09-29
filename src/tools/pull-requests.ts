@@ -65,7 +65,7 @@ export const getPullRequest: AnyToolDefinition = {
   name: "bb_get_pull_request",
   title: "Get pull request details",
   description:
-    "Get full details for a single PR: state, branches (from/to), author, reviewers, participants, version, and web link.",
+    "Get full details for a single PR: title, description, state (OPEN/MERGED/DECLINED), open/closed/locked flags, version, created/updated/closed dates, repository (project key, slug, clone URLs), author (with role/approval), source & target branches with their repository context and latest commit, reviewers (each with role/approved/status), participants (with roles), approvals, and web link.",
   inputSchema: {
     type: "object",
     required: ["projectKey", "repoSlug", "id"],
@@ -77,6 +77,31 @@ export const getPullRequest: AnyToolDefinition = {
   },
   async run(client, input) {
     const r = await client.request<any>("GET", `${prBase(input.projectKey, input.repoSlug)}/${input.id}`)
+    const ref = (x: any) => ({
+      branch: x?.displayId,
+      refId: x?.id,
+      latestCommit: x?.latestCommit,
+      repository: x?.repository
+        ? {
+            slug: x.repository.slug,
+            name: x.repository.name,
+            project: x.repository.project?.key,
+            clone: (x.repository.links?.clone ?? []).map((c: any) => c.href)
+          }
+        : undefined
+    })
+    const person = (x: any) =>
+      x
+        ? {
+            name: x.user?.name,
+            displayName: x.user?.displayName,
+            email: x.user?.emailAddress,
+            role: x.role,
+            approved: x.approved,
+            status: x.status
+          }
+        : undefined
+    const repo = r.fromRef?.repository ?? r.toRef?.repository
     return [
       {
         type: "text",
@@ -88,22 +113,32 @@ export const getPullRequest: AnyToolDefinition = {
             state: r.state,
             open: r.open,
             closed: r.closed,
-            author: r.author?.user?.name,
+            locked: r.locked,
+            version: r.version,
             createdDate: r.createdDate,
             updatedDate: r.updatedDate,
-            version: r.version,
-            fromRef: {
-              id: r.fromRef?.id,
-              displayId: r.fromRef?.displayId,
-              latestCommit: r.fromRef?.latestCommit
-            },
-            toRef: {
-              id: r.toRef?.id,
-              displayId: r.toRef?.displayId,
-              latestCommit: r.toRef?.latestCommit
-            },
-            reviewers: (r.reviewers ?? []).map((x: any) => x.user?.name),
-            participants: (r.participants ?? []).map((x: any) => x.user?.name),
+            closedDate: r.closedDate,
+            repository: repo
+              ? {
+                  slug: repo.slug,
+                  name: repo.name,
+                  project: repo.project?.key,
+                  projectKey: repo.project?.key,
+                  clone: (repo.links?.clone ?? []).map((c: any) => c.href)
+                }
+              : undefined,
+            author: person(r.author),
+            fromRef: ref(r.fromRef),
+            toRef: ref(r.toRef),
+            sourceBranch: r.fromRef?.displayId,
+            targetBranch: r.toRef?.displayId,
+            reviewers: (r.reviewers ?? []).map(person),
+            participants: (r.participants ?? []).map(person),
+            approvals: (r.approvals ?? []).map((a: any) => ({
+              user: a.user?.name,
+              approvedDate: a.approvedDate,
+              approvedBy: a.approvedBy?.user?.name
+            })),
             web: r.links?.self?.[0]?.href
           },
           null,

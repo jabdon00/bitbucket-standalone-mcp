@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 
 const BIN = path.join(process.cwd(), "dist", "index.js")
-const cfg = JSON.parse(readFileSync("D:/Work/.opencode/opencode.json", "utf8"))
+const cfg = JSON.parse(readFileSync("D:/Work/usdmf/.opencode/opencode.json", "utf8"))
 const env = cfg.mcp["bitbucket-standalone-mcp"].environment || {}
 
 console.error(`[spawn] url=${env.BITBUCKET_URL} user=${env.BITBUCKET_USERNAME?.slice(0, 1) + "***"}`)
